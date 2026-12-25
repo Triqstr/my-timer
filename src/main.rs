@@ -9,9 +9,12 @@ mod timer;
 use eframe::egui::ViewportBuilder;
 
 fn main() -> eframe::Result {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../assets/my-timer.png"))
+        .expect("the built-in icon is a valid PNG");
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_app_id("my-timer")
+            .with_icon(icon)
             .with_inner_size([440.0, 600.0])
             .with_min_inner_size([360.0, 300.0]),
         ..Default::default()

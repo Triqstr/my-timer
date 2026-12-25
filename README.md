@@ -17,6 +17,18 @@ Run the tests with:
 
     cargo test
 
+## Build the .deb package
+
+Install the packaging tool once:
+
+    cargo install cargo-deb --locked
+
+Then, from this folder:
+
+    cargo deb --locked
+
+The package appears in `target/debian`.
+
 ## Your saved timers
 
 Timers and settings are saved in `~/.local/share/my-timer/timers.json`.
@@ -31,4 +43,5 @@ Delete that file while the app is closed to start fresh.
 - `src/stopwatch.rs` holds the stopwatch logic.
 - `src/system_theme.rs` finds out whether the desktop uses a light or dark theme.
 - `src/store.rs` saves timers and settings between runs.
+- `assets` holds the icon and the app menu entry.
 - `src/clock.rs` reads the system clock that the timers count against.
