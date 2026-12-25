@@ -1,7 +1,9 @@
 use std::time::Duration;
 
-/// How long the alarm sounds if nobody stops it.
-pub const ALARM_LENGTH: Duration = Duration::from_secs(30);
+use crate::store::SavedTimer;
+
+/// Longest time a timer can be set to: 999 hours, 999 minutes and 999 seconds.
+const MAX_SECONDS: u64 = 999 * 3600 + 999 * 60 + 999;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum State {
@@ -77,12 +79,35 @@ pub struct Timers {
 }
 
 impl Timers {
+    /// Brings back saved timers, all ready to start.
+    pub fn from_saved(saved: &[SavedTimer]) -> Self {
+        let mut timers = Self::default();
+        for timer in saved {
+            let seconds = timer.seconds.clamp(1, MAX_SECONDS);
+            timers.add(&timer.name, Duration::from_secs(seconds));
+        }
+        timers
+    }
+
+    pub fn to_saved(&self) -> Vec<SavedTimer> {
+        self.list
+            .iter()
+            .map(|timer| SavedTimer {
+                name: timer.name.clone(),
+                seconds: timer.length.as_secs(),
+            })
+            .collect()
+    }
+
     /// Adds a timer that is ready to start. A blank name becomes "Timer 1",
-    /// "Timer 2" and so on.
+    /// "Timer 2" and so on, using the first number that is free.
     pub fn add(&mut self, name: &str, length: Duration) {
         self.last_id += 1;
         let name = match name.trim() {
-            "" => format!("Timer {}", self.last_id),
+            "" => (1..)
+                .map(|number| format!("Timer {number}"))
+                .find(|name| self.list.iter().all(|timer| timer.name != *name))
+                .unwrap(),
             name => name.to_owned(),
         };
         self.list.push(Timer {
@@ -97,15 +122,16 @@ impl Timers {
         self.list.retain(|timer| timer.id != id);
     }
 
-    /// Finishes every running timer whose time is up. Returns whether any did.
-    pub fn finish_due(&mut self, now: Duration) -> bool {
+    /// Finishes every running timer whose time is up, and sounds its alarm for
+    /// `alarm_length`. Returns whether any finished.
+    pub fn finish_due(&mut self, now: Duration, alarm_length: Duration) -> bool {
         let mut any = false;
         for timer in &mut self.list {
             if matches!(timer.state, State::Running { ends_at } if ends_at <= now) {
                 // Counted from now, so a timer that ran out while the computer
                 // was asleep still sounds its alarm after waking.
                 timer.state = State::Finished {
-                    alarm_until: now + ALARM_LENGTH,
+                    alarm_until: now + alarm_length,
                 };
                 any = true;
             }
@@ -139,6 +165,8 @@ pub fn format_time(time: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ALARM_LENGTH: Duration = Duration::from_secs(30);
 
     fn secs(seconds: u64) -> Duration {
         Duration::from_secs(seconds)
@@ -175,11 +203,11 @@ mod tests {
     fn rings_when_time_is_up_then_goes_quiet() {
         let mut timers = one_timer(60);
         timers.list[0].start(secs(0));
-        assert!(!timers.finish_due(secs(59)));
+        assert!(!timers.finish_due(secs(59), ALARM_LENGTH));
         assert!(!timers.any_ringing(secs(59)));
-        assert!(timers.finish_due(secs(60)));
+        assert!(timers.finish_due(secs(60), ALARM_LENGTH));
         assert!(timers.any_ringing(secs(60)));
-        assert!(!timers.finish_due(secs(61)));
+        assert!(!timers.finish_due(secs(61), ALARM_LENGTH));
         assert!(!timers.any_ringing(secs(60) + ALARM_LENGTH));
         assert_eq!(timers.list[0].remaining(secs(61)), Duration::ZERO);
     }
@@ -188,7 +216,7 @@ mod tests {
     fn rings_in_full_after_the_computer_was_asleep() {
         let mut timers = one_timer(60);
         timers.list[0].start(secs(0));
-        timers.finish_due(secs(5000));
+        timers.finish_due(secs(5000), ALARM_LENGTH);
         assert!(timers.any_ringing(secs(5001)));
     }
 
@@ -199,7 +227,7 @@ mod tests {
         for timer in &mut timers.list {
             timer.start(secs(0));
         }
-        timers.finish_due(secs(10));
+        timers.finish_due(secs(10), ALARM_LENGTH);
         timers.list[0].stop_alarm();
         assert!(!timers.list[0].is_ringing(secs(11)));
         assert!(timers.any_ringing(secs(11)));
@@ -211,12 +239,12 @@ mod tests {
     fn reset_restores_the_full_length_and_stops_the_alarm() {
         let mut timers = one_timer(10);
         timers.list[0].start(secs(0));
-        timers.finish_due(secs(10));
+        timers.finish_due(secs(10), ALARM_LENGTH);
         timers.list[0].reset();
         assert!(!timers.any_ringing(secs(10)));
         assert_eq!(timers.list[0].remaining(secs(10)), secs(10));
         timers.list[0].start(secs(20));
-        assert!(timers.finish_due(secs(30)));
+        assert!(timers.finish_due(secs(30), ALARM_LENGTH));
     }
 
     #[test]
@@ -224,7 +252,7 @@ mod tests {
         let mut timers = one_timer(10);
         timers.add("Eggs", secs(20));
         timers.list[1].start(secs(0));
-        timers.finish_due(secs(15));
+        timers.finish_due(secs(15), ALARM_LENGTH);
         assert_eq!(timers.list[0].state(), State::Ready);
         let first = timers.list[0].id;
         timers.remove(first);
@@ -238,8 +266,37 @@ mod tests {
         let mut timers = one_timer(10);
         timers.add("  ", secs(10));
         timers.add(" Rice ", secs(10));
-        assert_eq!(timers.list[1].name, "Timer 2");
+        timers.add("", secs(10));
+        assert_eq!(timers.list[1].name, "Timer 1");
         assert_eq!(timers.list[2].name, "Rice");
+        assert_eq!(timers.list[3].name, "Timer 2");
+        timers.remove(timers.list[1].id);
+        timers.add("", secs(10));
+        assert_eq!(timers.list[3].name, "Timer 1");
+    }
+
+    #[test]
+    fn saved_timers_come_back_ready_to_start() {
+        let mut timers = one_timer(60);
+        timers.add("Eggs", secs(20));
+        timers.list[0].start(secs(0));
+        let saved = timers.to_saved();
+        let restored = Timers::from_saved(&saved);
+        assert_eq!(restored.to_saved(), saved);
+        assert!(!restored.any_running());
+        assert_eq!(restored.list[0].remaining(secs(5)), secs(60));
+    }
+
+    #[test]
+    fn impossible_saved_lengths_are_corrected() {
+        let saved = [0, u64::MAX].map(|seconds| SavedTimer {
+            name: "Odd".to_owned(),
+            seconds,
+        });
+        let mut timers = Timers::from_saved(&saved);
+        assert_eq!(timers.list[0].length(), secs(1));
+        timers.list[1].start(secs(1000));
+        assert!(timers.any_running());
     }
 
     #[test]

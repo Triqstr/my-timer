@@ -17,10 +17,16 @@ Run the tests with:
 
     cargo test
 
+## Your saved timers
+
+Timers and alarm settings are saved in `~/.local/share/my-timer/timers.json`.
+Delete that file while the app is closed to start fresh.
+
 ## Where things are
 
 - `src/main.rs` opens the window.
 - `src/app.rs` draws the window and handles the buttons.
 - `src/timer.rs` holds the timer logic and its tests.
 - `src/alarm.rs` watches for finished timers and plays the alarm.
+- `src/store.rs` saves timers and alarm settings between runs.
 - `src/clock.rs` reads the system clock that the timers count against.

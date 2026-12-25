@@ -1,6 +1,7 @@
 mod alarm;
 mod app;
 mod clock;
+mod store;
 mod timer;
 
 use eframe::egui::ViewportBuilder;

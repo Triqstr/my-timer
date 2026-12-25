@@ -3,14 +3,18 @@ use std::time::Duration;
 
 use eframe::egui::{
     self, Align, Button, CentralPanel, Color32, DragValue, Frame, Layout, Margin, ProgressBar,
-    RichText, ScrollArea, Stroke, TextEdit, Theme, Ui, Visuals,
+    RichText, ScrollArea, Slider, Stroke, TextEdit, Theme, Ui, Visuals,
 };
 
 use crate::alarm::{self, Shared};
 use crate::clock;
-use crate::timer::{State, Timer, format_time};
+use crate::store::{self, Saved};
+use crate::timer::{State, Timer, Timers, format_time};
 
 const REDRAW_EVERY: Duration = Duration::from_millis(100);
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+const MAX_ALARM_SECONDS: u64 = 3600;
+const TEST_LENGTH: Duration = Duration::from_secs(2);
 
 pub struct App {
     shared: Arc<Mutex<Shared>>,
@@ -18,15 +22,33 @@ pub struct App {
     hours: u64,
     minutes: u64,
     seconds: u64,
+    /// What the file on disk holds.
+    saved: Saved,
+    last_save: Duration,
+    storage_error: Option<String>,
 }
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
-        let shared = Arc::new(Mutex::new(Shared::default()));
+        let (saved, storage_error) = match store::path().map(|path| store::load(&path)) {
+            Some(Ok(saved)) => (saved, None),
+            Some(Err(error)) => (Saved::default(), Some(error)),
+            None => (Saved::default(), None),
+        };
+        let mut settings = saved.alarm;
+        settings.volume = settings.volume.min(100);
+        settings.seconds = settings.seconds.clamp(1, MAX_ALARM_SECONDS);
+        let shared = Arc::new(Mutex::new(Shared {
+            timers: Timers::from_saved(&saved.timers),
+            settings,
+            ..Default::default()
+        }));
         alarm::spawn(shared.clone(), ctx.clone());
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = egui::vec2(8.0, 8.0);
             style.spacing.button_padding = egui::vec2(12.0, 6.0);
+            // Rows start as tall as a button, so their labels line up.
+            style.spacing.interact_size.y = 30.0;
             for font in style.text_styles.values_mut() {
                 font.size *= 1.15;
             }
@@ -38,7 +60,29 @@ impl App {
             hours: 0,
             minutes: 5,
             seconds: 0,
+            saved,
+            last_save: Duration::ZERO,
+            storage_error,
         }
+    }
+
+    /// Writes the timers and settings to disk if they have changed.
+    fn save(&mut self, shared: &Shared) {
+        let current = Saved {
+            alarm: shared.settings,
+            timers: shared.timers.to_saved(),
+        };
+        if current == self.saved {
+            return;
+        }
+        let result = match store::path() {
+            Some(path) => store::save(&path, &current).map_err(|error| error.to_string()),
+            None => Err("your home folder is not known".to_owned()),
+        };
+        self.storage_error = result
+            .err()
+            .map(|error| format!("Your timers could not be saved: {error}"));
+        self.saved = current;
     }
 
     fn add_form(&mut self, ui: &mut Ui, shared: &mut Shared) {
@@ -106,6 +150,10 @@ impl eframe::App for App {
 
         CentralPanel::default().show(ui, |ui| {
             self.add_form(ui, &mut shared);
+            alarm_settings(ui, &mut shared, now);
+            if let Some(error) = &self.storage_error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
             if let Some(error) = &shared.sound_error {
                 ui.colored_label(
                     ui.visuals().error_fg_color,
@@ -135,13 +183,48 @@ impl eframe::App for App {
             }
         });
 
+        // Saving at most once a second avoids a write for every key press.
+        if now.saturating_sub(self.last_save) >= SAVE_EVERY {
+            self.save(&shared);
+            self.last_save = now;
+        } else {
+            ui.ctx().request_repaint_after(SAVE_EVERY);
+        }
         if shared.timers.any_running() {
             ui.ctx().request_repaint_after(REDRAW_EVERY);
         }
     }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let shared = self.shared.clone();
+        self.save(&shared.lock().unwrap());
+    }
 }
 
-/// Draws one timer. Returns whether its Delete button was clicked.
+fn alarm_settings(ui: &mut Ui, shared: &mut Shared, now: Duration) {
+    ui.collapsing("Alarm settings", |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Volume");
+            ui.add(Slider::new(&mut shared.settings.volume, 0..=100).suffix("%"));
+            if ui.button("Test").clicked() {
+                shared.test_until = now + TEST_LENGTH;
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Sounds for");
+            ui.add(
+                DragValue::new(&mut shared.settings.seconds)
+                    .range(1..=MAX_ALARM_SECONDS)
+                    .speed(0.5)
+                    .suffix(" sec"),
+            )
+            .on_hover_text("Click to type, or drag left and right");
+            ui.weak("unless you stop it");
+        });
+    });
+}
+
+/// Draws one timer. Returns whether it should be removed.
 fn timer_card(ui: &mut Ui, timer: &mut Timer, now: Duration) -> bool {
     let ringing = timer.is_ringing(now);
     let mut frame = Frame::group(ui.style()).inner_margin(12);
@@ -206,12 +289,19 @@ fn timer_card(ui: &mut Ui, timer: &mut Timer, now: Duration) -> bool {
                     }
                 }
             }
-            let can_reset = timer.state() != State::Ready;
-            if ui.add_enabled(can_reset, Button::new("Reset")).clicked() {
+            let finished = matches!(timer.state(), State::Finished { .. });
+            let reset = if finished {
+                ui.button("Keep")
+                    .on_hover_text("Keep this timer, ready to use again")
+            } else {
+                ui.add_enabled(timer.state() != State::Ready, Button::new("Reset"))
+            };
+            if reset.clicked() {
                 timer.reset();
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                delete = ui.button("Delete").clicked();
+                let text = if finished { "Discard" } else { "Delete" };
+                delete = ui.button(text).clicked();
             });
         });
     });

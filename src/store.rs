@@ -1,0 +1,140 @@
+//! Keeps timers and alarm settings in a file between runs.
+
+use std::path::{Path, PathBuf};
+use std::{env, fs, io};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Saved {
+    pub alarm: AlarmSettings,
+    pub timers: Vec<SavedTimer>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AlarmSettings {
+    /// From 0 to 100.
+    pub volume: u8,
+    pub seconds: u64,
+}
+
+impl Default for AlarmSettings {
+    fn default() -> Self {
+        Self {
+            volume: 70,
+            seconds: 30,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedTimer {
+    pub name: String,
+    pub seconds: u64,
+}
+
+/// Usually `~/.local/share/my-timer/timers.json`.
+pub fn path() -> Option<PathBuf> {
+    let data = match env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => PathBuf::from(env::var_os("HOME")?).join(".local/share"),
+    };
+    Some(data.join("my-timer/timers.json"))
+}
+
+/// Returns what was saved, or the defaults if nothing has been saved yet.
+///
+/// A file that cannot be understood is renamed, so that the next save does not
+/// destroy it.
+pub fn load(path: &Path) -> Result<Saved, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Saved::default()),
+        Err(error) => return Err(set_aside(path, &error.to_string())),
+    };
+    serde_json::from_str(&text).map_err(|error| set_aside(path, &error.to_string()))
+}
+
+fn set_aside(path: &Path, reason: &str) -> String {
+    let aside = path.with_extension("json.unreadable");
+    match fs::rename(path, &aside) {
+        Ok(()) => format!(
+            "Your saved timers could not be read ({reason}). The file was kept as {}.",
+            aside.display()
+        ),
+        Err(_) => format!("Your saved timers could not be read ({reason})."),
+    }
+}
+
+/// Writes a new file and then swaps it in, so a crash cannot leave half a file.
+pub fn save(path: &Path, saved: &Saved) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    let new = path.with_extension("json.new");
+    fs::write(&new, serde_json::to_string_pretty(saved)?)?;
+    fs::rename(new, path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An empty folder that is deleted at the end of the test.
+    struct TestFolder(PathBuf);
+
+    impl TestFolder {
+        fn new(name: &str) -> Self {
+            let folder = env::temp_dir().join(format!("my-timer-{}-{name}", std::process::id()));
+            fs::create_dir_all(&folder).unwrap();
+            Self(folder)
+        }
+
+        fn file(&self) -> PathBuf {
+            self.0.join("data/timers.json")
+        }
+    }
+
+    impl Drop for TestFolder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn nothing_saved_gives_the_defaults() {
+        let folder = TestFolder::new("empty");
+        assert_eq!(load(&folder.file()), Ok(Saved::default()));
+    }
+
+    #[test]
+    fn saved_data_comes_back() {
+        let folder = TestFolder::new("round-trip");
+        let saved = Saved {
+            alarm: AlarmSettings {
+                volume: 35,
+                seconds: 90,
+            },
+            timers: vec![SavedTimer {
+                name: "Café \"rice\"".to_owned(),
+                seconds: 600,
+            }],
+        };
+        save(&folder.file(), &Saved::default()).unwrap();
+        save(&folder.file(), &saved).unwrap();
+        assert_eq!(load(&folder.file()), Ok(saved));
+    }
+
+    #[test]
+    fn a_damaged_file_is_reported_and_kept() {
+        let folder = TestFolder::new("damaged");
+        save(&folder.file(), &Saved::default()).unwrap();
+        fs::write(folder.file(), "{ not json").unwrap();
+        assert!(load(&folder.file()).is_err());
+        save(&folder.file(), &Saved::default()).unwrap();
+        let aside = folder.file().with_extension("json.unreadable");
+        assert_eq!(fs::read_to_string(aside).unwrap(), "{ not json");
+    }
+}

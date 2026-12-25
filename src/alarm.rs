@@ -6,21 +6,30 @@ use std::time::Duration;
 
 use eframe::egui;
 use rodio::buffer::SamplesBuffer;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source};
+use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 use crate::clock;
+use crate::store::AlarmSettings;
 use crate::timer::Timers;
 
 const CHECK_EVERY: Duration = Duration::from_millis(50);
 const SAMPLE_RATE: u32 = 44_100;
-const VOLUME: f32 = 0.5;
 
 /// What the window and the alarm thread both use.
 #[derive(Default)]
 pub struct Shared {
     pub timers: Timers,
+    pub settings: AlarmSettings,
+    /// The alarm also sounds until this time, so its volume can be tried out.
+    pub test_until: Duration,
     /// Why the last alarm could not be heard, if it could not.
     pub sound_error: Option<String>,
+}
+
+/// A sounding alarm. Dropping it stops the sound.
+struct Alarm {
+    player: Player,
+    _sink: MixerDeviceSink,
 }
 
 /// Finishes timers and plays the alarm on its own thread, because a minimized
@@ -28,28 +37,33 @@ pub struct Shared {
 pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
     thread::spawn(move || {
         // `Some` while an alarm is due. The inner value is `None` if the sound
-        // device could not be opened. Dropping it stops the sound.
-        let mut alarm: Option<Option<MixerDeviceSink>> = None;
+        // device could not be opened.
+        let mut alarm: Option<Option<Alarm>> = None;
         loop {
             let now = clock::now();
-            let (finished, ringing) = {
+            let (finished, ringing, volume) = {
                 let mut shared = shared.lock().unwrap();
+                let length = Duration::from_secs(shared.settings.seconds);
                 (
-                    shared.timers.finish_due(now),
-                    shared.timers.any_ringing(now),
+                    shared.timers.finish_due(now, length),
+                    shared.timers.any_ringing(now) || now < shared.test_until,
+                    loudness(shared.settings.volume),
                 )
             };
             if ringing && alarm.is_none() {
-                let (sink, error) = match play() {
-                    Ok(sink) => (Some(sink), None),
+                let (playing, error) = match play(volume) {
+                    Ok(playing) => (Some(playing), None),
                     Err(error) => (None, Some(error.to_string())),
                 };
                 shared.lock().unwrap().sound_error = error;
-                alarm = Some(sink);
+                alarm = Some(playing);
                 ctx.request_repaint();
             } else if !ringing && alarm.is_some() {
                 alarm = None;
                 ctx.request_repaint();
+            }
+            if let Some(Some(alarm)) = &alarm {
+                alarm.player.set_volume(volume);
             }
             if finished {
                 ctx.request_repaint();
@@ -59,7 +73,13 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
     });
 }
 
-fn play() -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
+/// Turns a volume of 0 to 100 into a gain. Squaring it makes the steps sound
+/// more even to the ear.
+fn loudness(volume: u8) -> f32 {
+    (f32::from(volume) / 100.0).powi(2)
+}
+
+fn play(volume: f32) -> Result<Alarm, rodio::DeviceSinkError> {
     let mut sink = DeviceSinkBuilder::open_default_sink()?;
     sink.log_on_drop(false);
     let sound = SamplesBuffer::new(
@@ -67,8 +87,13 @@ fn play() -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
         NonZero::new(SAMPLE_RATE).unwrap(),
         one_second_of_alarm(),
     );
-    sink.mixer().add(sound.repeat_infinite());
-    Ok(sink)
+    let player = Player::connect_new(sink.mixer());
+    player.set_volume(volume);
+    player.append(sound.repeat_infinite());
+    Ok(Alarm {
+        player,
+        _sink: sink,
+    })
 }
 
 /// Three short beeps, then a rest.
@@ -86,7 +111,7 @@ fn one_second_of_alarm() -> Vec<f32> {
             // Fading each beep in and out avoids clicks.
             let fade = (in_beep.min(BEEP - in_beep) / FADE).min(1.0);
             let tone = 0.75 * (TAU * 880.0 * time).sin() + 0.25 * (TAU * 1760.0 * time).sin();
-            tone * fade * VOLUME
+            tone * fade
         })
         .collect()
 }
@@ -101,5 +126,12 @@ mod tests {
         let peak = samples.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
         assert!(peak > 0.3 && peak <= 1.0, "peak was {peak}");
         assert_eq!(samples.last(), Some(&0.0));
+    }
+
+    #[test]
+    fn volume_runs_from_silent_to_full() {
+        assert_eq!(loudness(0), 0.0);
+        assert!(loudness(30) < loudness(70));
+        assert_eq!(loudness(100), 1.0);
     }
 }
