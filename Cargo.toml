@@ -1,0 +1,16 @@
+[package]
+name = "my-timer"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Run several named timers in one window"
+repository = "https://github.com/Triqstr/my-timer"
+publish = false
+
+[dependencies]
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "wayland", "x11"] }
+libc = "0.2.192"
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+
+[profile.release]
+strip = true
