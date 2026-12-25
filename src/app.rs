@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Button, CentralPanel, DragValue, Frame, Layout, Margin, ProgressBar, RichText,
-    ScrollArea, Stroke, TextEdit, Ui,
+    self, Align, Button, CentralPanel, Color32, DragValue, Frame, Layout, Margin, ProgressBar,
+    RichText, ScrollArea, Stroke, TextEdit, Theme, Ui, Visuals,
 };
 
 use crate::alarm::{self, Shared};
@@ -31,6 +31,7 @@ impl App {
                 font.size *= 1.15;
             }
         });
+        ctx.set_visuals_of(Theme::Dark, soft_dark());
         Self {
             shared,
             new_name: String::new(),
@@ -71,6 +72,30 @@ impl App {
             });
         });
     }
+}
+
+/// egui's dark theme is close to black. This one is a medium slate gray.
+fn soft_dark() -> Visuals {
+    let mut visuals = Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(58, 62, 70);
+    visuals.window_fill = visuals.panel_fill;
+    visuals.extreme_bg_color = Color32::from_rgb(42, 45, 52);
+    visuals.weak_text_color = Some(Color32::from_rgb(178, 183, 192));
+
+    let widgets = &mut visuals.widgets;
+    widgets.noninteractive.bg_stroke.color = Color32::from_rgb(92, 98, 109);
+    widgets.noninteractive.fg_stroke.color = Color32::from_rgb(225, 228, 233);
+    for (widget, fill) in [
+        (&mut widgets.inactive, Color32::from_rgb(82, 88, 99)),
+        (&mut widgets.hovered, Color32::from_rgb(97, 104, 116)),
+        (&mut widgets.active, Color32::from_rgb(110, 118, 131)),
+    ] {
+        widget.bg_fill = fill;
+        widget.weak_bg_fill = fill;
+        widget.fg_stroke.color = Color32::from_rgb(240, 242, 245);
+    }
+    visuals.selection.bg_fill = Color32::from_rgb(45, 125, 175);
+    visuals
 }
 
 impl eframe::App for App {
