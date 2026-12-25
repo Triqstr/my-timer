@@ -8,8 +8,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Saved {
+    pub theme: ThemeChoice,
     pub alarm: AlarmSettings,
     pub timers: Vec<SavedTimer>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -113,6 +123,7 @@ mod tests {
     fn saved_data_comes_back() {
         let folder = TestFolder::new("round-trip");
         let saved = Saved {
+            theme: ThemeChoice::Light,
             alarm: AlarmSettings {
                 volume: 35,
                 seconds: 90,
@@ -125,6 +136,18 @@ mod tests {
         save(&folder.file(), &Saved::default()).unwrap();
         save(&folder.file(), &saved).unwrap();
         assert_eq!(load(&folder.file()), Ok(saved));
+    }
+
+    #[test]
+    fn files_from_before_themes_still_load() {
+        let folder = TestFolder::new("older");
+        save(&folder.file(), &Saved::default()).unwrap();
+        let older = r#"{"alarm":{"volume":20,"seconds":3},"timers":[{"name":"Tea","seconds":2}]}"#;
+        fs::write(folder.file(), older).unwrap();
+        let loaded = load(&folder.file()).unwrap();
+        assert_eq!(loaded.theme, ThemeChoice::System);
+        assert_eq!(loaded.alarm.volume, 20);
+        assert_eq!(loaded.timers.len(), 1);
     }
 
     #[test]

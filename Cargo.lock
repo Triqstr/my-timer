@@ -1647,6 +1647,7 @@ dependencies = [
  "rodio",
  "serde",
  "serde_json",
+ "zbus",
 ]
 
 [[package]]

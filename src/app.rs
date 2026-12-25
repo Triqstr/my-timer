@@ -1,19 +1,25 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use eframe::egui::{
-    self, Align, Button, CentralPanel, Color32, DragValue, Frame, Layout, Margin, ProgressBar,
-    RichText, ScrollArea, Slider, Stroke, TextEdit, Theme, Ui, Visuals,
+    self, Align, Button, CentralPanel, CollapsingHeader, Color32, DragValue, Frame, Layout, Margin,
+    ProgressBar, RichText, ScrollArea, Slider, Stroke, TextEdit, Theme, ThemePreference, Ui,
+    Visuals,
 };
 
 use crate::alarm::{self, Shared};
 use crate::clock;
-use crate::store::{self, Saved};
+use crate::stopwatch::{Stopwatch, format_elapsed};
+use crate::store::{self, Saved, ThemeChoice};
+use crate::system_theme;
 use crate::timer::{State, Timer, Timers, format_time};
 
 const REDRAW_EVERY: Duration = Duration::from_millis(100);
 const SAVE_EVERY: Duration = Duration::from_secs(1);
 const MAX_ALARM_SECONDS: u64 = 3600;
+/// How long opening the window may wait to learn the system theme.
+const THEME_WAIT: Duration = Duration::from_millis(300);
 const TEST_LENGTH: Duration = Duration::from_secs(2);
 
 pub struct App {
@@ -22,6 +28,9 @@ pub struct App {
     hours: u64,
     minutes: u64,
     seconds: u64,
+    stopwatch: Stopwatch,
+    theme: ThemeChoice,
+    was_focused: bool,
     /// What the file on disk holds.
     saved: Saved,
     last_save: Duration,
@@ -54,21 +63,94 @@ impl App {
             }
         });
         ctx.set_visuals_of(Theme::Dark, soft_dark());
+        ctx.set_visuals_of(Theme::Light, soft_light());
+        ctx.set_theme(theme_preference(saved.theme));
+        // Waiting briefly avoids opening in one theme and flipping to another.
+        let _ = follow_system_theme(ctx).recv_timeout(THEME_WAIT);
         Self {
             shared,
             new_name: String::new(),
             hours: 0,
             minutes: 5,
             seconds: 0,
+            stopwatch: Stopwatch::default(),
+            theme: saved.theme,
+            was_focused: true,
             saved,
             last_save: Duration::ZERO,
             storage_error,
         }
     }
 
+    fn settings(&mut self, ui: &mut Ui, shared: &mut Shared, now: Duration) {
+        ui.collapsing("Settings", |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Alarm volume");
+                ui.add(Slider::new(&mut shared.settings.volume, 0..=100).suffix("%"));
+                if ui.button("Test").clicked() {
+                    shared.test_until = now + TEST_LENGTH;
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Alarm sounds for");
+                ui.add(
+                    DragValue::new(&mut shared.settings.seconds)
+                        .range(1..=MAX_ALARM_SECONDS)
+                        .speed(0.5)
+                        .suffix(" sec"),
+                )
+                .on_hover_text("Click to type, or drag left and right");
+                ui.weak("unless you stop it");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Theme");
+                for (choice, name) in [
+                    (ThemeChoice::System, "System"),
+                    (ThemeChoice::Light, "Light"),
+                    (ThemeChoice::Dark, "Dark"),
+                ] {
+                    if ui.selectable_value(&mut self.theme, choice, name).clicked() {
+                        ui.ctx().set_theme(theme_preference(choice));
+                        follow_system_theme(ui.ctx());
+                    }
+                }
+            });
+        });
+    }
+
+    fn stopwatch(&mut self, ui: &mut Ui, now: Duration) {
+        let watch = &mut self.stopwatch;
+        let elapsed = watch.elapsed(now);
+        let used = !elapsed.is_zero() || watch.is_running();
+        // The time stays in view when the section is closed.
+        let title = if used {
+            format!("Stopwatch  {}", format_elapsed(elapsed))
+        } else {
+            "Stopwatch".to_owned()
+        };
+        CollapsingHeader::new(title)
+            .id_salt("stopwatch")
+            .show(ui, |ui| {
+                ui.label(RichText::new(format_elapsed(elapsed)).size(38.0).strong());
+                ui.horizontal(|ui| {
+                    if watch.is_running() {
+                        if ui.button("Pause").clicked() {
+                            watch.pause(now);
+                        }
+                    } else if ui.button(if used { "Resume" } else { "Start" }).clicked() {
+                        watch.start(now);
+                    }
+                    if ui.add_enabled(used, Button::new("Reset")).clicked() {
+                        watch.reset();
+                    }
+                });
+            });
+    }
+
     /// Writes the timers and settings to disk if they have changed.
     fn save(&mut self, shared: &Shared) {
         let current = Saved {
+            theme: self.theme,
             alarm: shared.settings,
             timers: shared.timers.to_saved(),
         };
@@ -142,15 +224,34 @@ fn soft_dark() -> Visuals {
     visuals
 }
 
+/// egui's light theme, with slightly stronger borders and small text.
+fn soft_light() -> Visuals {
+    let mut visuals = Visuals::light();
+    visuals.weak_text_color = Some(Color32::from_rgb(95, 100, 110));
+    visuals.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(190, 194, 200);
+    visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(40, 43, 48);
+    visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(40, 43, 48);
+    visuals.selection.bg_fill = Color32::from_rgb(120, 185, 230);
+    visuals
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let shared = self.shared.clone();
         let mut shared = shared.lock().unwrap();
         let now = clock::now();
 
+        // The system theme may have been changed while another window was in use.
+        let focused = ui.input(|i| i.focused);
+        if focused && !self.was_focused {
+            follow_system_theme(ui.ctx());
+        }
+        self.was_focused = focused;
+
         CentralPanel::default().show(ui, |ui| {
             self.add_form(ui, &mut shared);
-            alarm_settings(ui, &mut shared, now);
+            self.settings(ui, &mut shared, now);
+            self.stopwatch(ui, now);
             if let Some(error) = &self.storage_error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
@@ -190,7 +291,7 @@ impl eframe::App for App {
         } else {
             ui.ctx().request_repaint_after(SAVE_EVERY);
         }
-        if shared.timers.any_running() {
+        if shared.timers.any_running() || self.stopwatch.is_running() {
             ui.ctx().request_repaint_after(REDRAW_EVERY);
         }
     }
@@ -201,27 +302,27 @@ impl eframe::App for App {
     }
 }
 
-fn alarm_settings(ui: &mut Ui, shared: &mut Shared, now: Duration) {
-    ui.collapsing("Alarm settings", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("Volume");
-            ui.add(Slider::new(&mut shared.settings.volume, 0..=100).suffix("%"));
-            if ui.button("Test").clicked() {
-                shared.test_until = now + TEST_LENGTH;
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Sounds for");
-            ui.add(
-                DragValue::new(&mut shared.settings.seconds)
-                    .range(1..=MAX_ALARM_SECONDS)
-                    .speed(0.5)
-                    .suffix(" sec"),
-            )
-            .on_hover_text("Click to type, or drag left and right");
-            ui.weak("unless you stop it");
-        });
+fn theme_preference(choice: ThemeChoice) -> ThemePreference {
+    match choice {
+        ThemeChoice::System => ThemePreference::System,
+        ThemeChoice::Light => ThemePreference::Light,
+        ThemeChoice::Dark => ThemePreference::Dark,
+    }
+}
+
+/// Looks up the system theme on another thread and applies it. The receiver
+/// hears back once that is done.
+fn follow_system_theme(ctx: &egui::Context) -> mpsc::Receiver<()> {
+    let (done, receiver) = mpsc::channel();
+    let ctx = ctx.clone();
+    thread::spawn(move || {
+        if let Some(theme) = system_theme::detect() {
+            ctx.options_mut(|options| options.fallback_theme = theme);
+            ctx.request_repaint();
+        }
+        let _ = done.send(());
     });
+    receiver
 }
 
 /// Draws one timer. Returns whether it should be removed.
