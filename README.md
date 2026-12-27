@@ -47,3 +47,7 @@ Delete that file while the app is closed to start fresh.
 - `assets` holds the icon and the app menu entry.
 - `src/time_alarm.rs` holds the alarms that sound at a set time of day.
 - `src/clock.rs` reads the system clock and works out local time.
+
+## License
+
+My Timer is released under the [MIT License](LICENSE).

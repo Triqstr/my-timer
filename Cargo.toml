@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.95"
 description = "Clock, alarms and several named timers in one window"
 repository = "https://github.com/Triqstr/my-timer"
+license = "MIT"
 publish = false
 
 [dependencies]
@@ -22,7 +23,8 @@ strip = true
 [package.metadata.deb]
 name = "my-timer"
 maintainer = "Triqstr <37508302+Triqstr@users.noreply.github.com>"
-copyright = "2026, Triqstr"
+copyright = "2026, Ward's Computing"
+license-file = ["LICENSE", "0"]
 section = "utils"
 extended-description = """\
 Name and run several countdown timers at once. An alarm with adjustable \
