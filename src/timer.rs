@@ -104,10 +104,7 @@ impl Timers {
     pub fn add(&mut self, name: &str, length: Duration) {
         self.last_id += 1;
         let name = match name.trim() {
-            "" => (1..)
-                .map(|number| format!("Timer {number}"))
-                .find(|name| self.list.iter().all(|timer| timer.name != *name))
-                .unwrap(),
+            "" => first_free_name("Timer", self.list.iter().map(|timer| &*timer.name)),
             name => name.to_owned(),
         };
         self.list.push(Timer {
@@ -131,7 +128,7 @@ impl Timers {
                 // Counted from now, so a timer that ran out while the computer
                 // was asleep still sounds its alarm after waking.
                 timer.state = State::Finished {
-                    alarm_until: now + alarm_length,
+                    alarm_until: now.saturating_add(alarm_length),
                 };
                 any = true;
             }
@@ -148,6 +145,15 @@ impl Timers {
             .iter()
             .any(|timer| matches!(timer.state, State::Running { .. }))
     }
+}
+
+/// Numbers a kind of thing with the first number that is not taken, such as
+/// "Timer 2".
+pub fn first_free_name<'a>(kind: &str, taken: impl Iterator<Item = &'a str> + Clone) -> String {
+    (1..)
+        .map(|number| format!("{kind} {number}"))
+        .find(|name| taken.clone().all(|other| other != name))
+        .unwrap()
 }
 
 /// Shows a time as `5:00` or `1:05:00`. Part seconds round up, so a timer only
@@ -218,6 +224,16 @@ mod tests {
         timers.list[0].start(secs(0));
         timers.finish_due(secs(5000), ALARM_LENGTH);
         assert!(timers.any_ringing(secs(5001)));
+    }
+
+    #[test]
+    fn an_endless_alarm_rings_until_it_is_stopped() {
+        let mut timers = one_timer(10);
+        timers.list[0].start(secs(0));
+        timers.finish_due(secs(10), Duration::MAX);
+        assert!(timers.any_ringing(secs(10 * 365 * 24 * 3600)));
+        timers.list[0].stop_alarm();
+        assert!(!timers.any_ringing(secs(11)));
     }
 
     #[test]

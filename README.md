@@ -1,7 +1,8 @@
 # My Timer
 
 A small Linux desktop app that runs several named countdown timers in one window
-and sounds an alarm when one finishes. It also has a stopwatch.
+and sounds an alarm when one finishes. It also has
+a digital clock, alarms that sound at a set time of day, and a stopwatch.
 
 ## Build and run
 
@@ -31,7 +32,7 @@ The package appears in `target/debian`.
 
 ## Your saved timers
 
-Timers and settings are saved in `~/.local/share/my-timer/timers.json`.
+Timers, alarms and settings are saved in `~/.local/share/my-timer/timers.json`.
 Delete that file while the app is closed to start fresh.
 
 ## Where things are
@@ -39,9 +40,10 @@ Delete that file while the app is closed to start fresh.
 - `src/main.rs` opens the window.
 - `src/app.rs` draws the window and handles the buttons.
 - `src/timer.rs` holds the timer logic and its tests.
-- `src/alarm.rs` watches for finished timers and plays the alarm.
+- `src/alarm.rs` watches for timers and alarms that are due and plays the sound.
 - `src/stopwatch.rs` holds the stopwatch logic.
 - `src/system_theme.rs` finds out whether the desktop uses a light or dark theme.
 - `src/store.rs` saves timers and settings between runs.
 - `assets` holds the icon and the app menu entry.
-- `src/clock.rs` reads the system clock that the timers count against.
+- `src/time_alarm.rs` holds the alarms that sound at a set time of day.
+- `src/clock.rs` reads the system clock and works out local time.

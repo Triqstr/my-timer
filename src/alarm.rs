@@ -10,6 +10,7 @@ use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
 use crate::clock;
 use crate::store::AlarmSettings;
+use crate::time_alarm::TimeAlarms;
 use crate::timer::Timers;
 
 const CHECK_EVERY: Duration = Duration::from_millis(50);
@@ -19,6 +20,7 @@ const SAMPLE_RATE: u32 = 44_100;
 #[derive(Default)]
 pub struct Shared {
     pub timers: Timers,
+    pub time_alarms: TimeAlarms,
     pub settings: AlarmSettings,
     /// The alarm also sounds until this time, so its volume can be tried out.
     pub test_until: Duration,
@@ -32,7 +34,7 @@ struct Alarm {
     _sink: MixerDeviceSink,
 }
 
-/// Finishes timers and plays the alarm on its own thread, because a minimized
+/// Finishes timers, starts alarms that are due and plays the sound on its own thread, because a minimized
 /// window may not be redrawn.
 pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
     thread::spawn(move || {
@@ -41,12 +43,17 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
         let mut alarm: Option<Option<Alarm>> = None;
         loop {
             let now = clock::now();
-            let (finished, ringing, volume) = {
+            let unix_now = clock::unix_now().as_secs() as i64;
+            let (changed, ringing, volume) = {
                 let mut shared = shared.lock().unwrap();
-                let length = Duration::from_secs(shared.settings.seconds);
+                let length = shared.settings.length();
+                let finished = shared.timers.finish_due(now, length);
+                let started = shared.time_alarms.ring_due(unix_now, now, length);
                 (
-                    shared.timers.finish_due(now, length),
-                    shared.timers.any_ringing(now) || now < shared.test_until,
+                    finished || started,
+                    shared.timers.any_ringing(now)
+                        || shared.time_alarms.any_ringing(now)
+                        || now < shared.test_until,
                     loudness(shared.settings.volume),
                 )
             };
@@ -65,7 +72,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
             if let Some(Some(alarm)) = &alarm {
                 alarm.player.set_volume(volume);
             }
-            if finished {
+            if changed {
                 ctx.request_repaint();
             }
             thread::sleep(CHECK_EVERY);

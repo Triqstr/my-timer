@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
 Name=My Timer
-Comment=Run several named timers in one window
+Comment=Clock, alarms and several named timers in one window
 Exec=my-timer
 Icon=my-timer
 Terminal=false
 Categories=Utility;Clock;
-Keywords=timer;countdown;alarm;stopwatch;
+Keywords=timer;countdown;alarm;clock;stopwatch;
 StartupWMClass=my-timer

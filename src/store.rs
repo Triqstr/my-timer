@@ -1,6 +1,7 @@
 //! Keeps timers and alarm settings in a file between runs.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 use std::{env, fs, io};
 
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,8 @@ pub struct Saved {
     pub theme: ThemeChoice,
     pub alarm: AlarmSettings,
     pub timers: Vec<SavedTimer>,
+    pub time_alarms: Vec<SavedAlarm>,
+    pub use_24_hours: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -28,6 +31,18 @@ pub struct AlarmSettings {
     /// From 0 to 100.
     pub volume: u8,
     pub seconds: u64,
+    /// Keep sounding until stopped, however long that takes.
+    pub until_stopped: bool,
+}
+
+impl AlarmSettings {
+    pub fn length(&self) -> Duration {
+        if self.until_stopped {
+            Duration::MAX
+        } else {
+            Duration::from_secs(self.seconds)
+        }
+    }
 }
 
 impl Default for AlarmSettings {
@@ -35,6 +50,7 @@ impl Default for AlarmSettings {
         Self {
             volume: 70,
             seconds: 30,
+            until_stopped: false,
         }
     }
 }
@@ -43,6 +59,15 @@ impl Default for AlarmSettings {
 pub struct SavedTimer {
     pub name: String,
     pub seconds: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedAlarm {
+    pub name: String,
+    pub hour: u8,
+    pub minute: u8,
+    pub daily: bool,
+    pub on: bool,
 }
 
 /// Usually `~/.local/share/my-timer/timers.json`.
@@ -127,11 +152,20 @@ mod tests {
             alarm: AlarmSettings {
                 volume: 35,
                 seconds: 90,
+                until_stopped: true,
             },
             timers: vec![SavedTimer {
                 name: "Café \"rice\"".to_owned(),
                 seconds: 600,
             }],
+            time_alarms: vec![SavedAlarm {
+                name: "Wake up".to_owned(),
+                hour: 7,
+                minute: 30,
+                daily: true,
+                on: true,
+            }],
+            use_24_hours: true,
         };
         save(&folder.file(), &Saved::default()).unwrap();
         save(&folder.file(), &saved).unwrap();
@@ -147,6 +181,7 @@ mod tests {
         let loaded = load(&folder.file()).unwrap();
         assert_eq!(loaded.theme, ThemeChoice::System);
         assert_eq!(loaded.alarm.volume, 20);
+        assert_eq!(loaded.alarm.length(), Duration::from_secs(3));
         assert_eq!(loaded.timers.len(), 1);
     }
 

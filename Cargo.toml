@@ -1,9 +1,9 @@
 [package]
 name = "my-timer"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
-description = "Run several named timers in one window"
+description = "Clock, alarms and several named timers in one window"
 repository = "https://github.com/Triqstr/my-timer"
 publish = false
 
@@ -26,8 +26,8 @@ copyright = "2026, Triqstr"
 section = "utils"
 extended-description = """\
 Name and run several countdown timers at once. An alarm with adjustable \
-volume and length sounds when one finishes. Also has a stopwatch and \
-light, dark and system themes."""
+volume and length sounds when one finishes. Also has a digital clock, \
+alarms for a set time of day, a stopwatch and light, dark and system themes."""
 # $auto finds the libraries the program is linked to. The rest are loaded while
 # it runs, so they have to be listed by hand.
 depends = """\

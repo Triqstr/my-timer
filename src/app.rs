@@ -9,10 +9,11 @@ use eframe::egui::{
 };
 
 use crate::alarm::{self, Shared};
-use crate::clock;
+use crate::clock::{self, LocalTime};
 use crate::stopwatch::{Stopwatch, format_elapsed};
 use crate::store::{self, Saved, ThemeChoice};
 use crate::system_theme;
+use crate::time_alarm::{TimeAlarm, TimeAlarms, format_wait};
 use crate::timer::{State, Timer, Timers, format_time};
 
 const REDRAW_EVERY: Duration = Duration::from_millis(100);
@@ -22,15 +23,29 @@ const MAX_ALARM_SECONDS: u64 = 3600;
 const THEME_WAIT: Duration = Duration::from_millis(300);
 const TEST_LENGTH: Duration = Duration::from_secs(2);
 
+/// What the form at the top adds.
+#[derive(Clone, Copy, PartialEq)]
+enum Adding {
+    Timer,
+    Alarm,
+}
+
 pub struct App {
     shared: Arc<Mutex<Shared>>,
+    adding: Adding,
     new_name: String,
     hours: u64,
     minutes: u64,
     seconds: u64,
+    /// The time in the form for a new alarm.
+    alarm_hour: u8,
+    alarm_minute: u8,
+    use_24_hours: bool,
     stopwatch: Stopwatch,
     theme: ThemeChoice,
     was_focused: bool,
+    /// How many timers and alarms were ringing when last drawn.
+    ringing: usize,
     /// What the file on disk holds.
     saved: Saved,
     last_save: Duration,
@@ -49,6 +64,7 @@ impl App {
         settings.seconds = settings.seconds.clamp(1, MAX_ALARM_SECONDS);
         let shared = Arc::new(Mutex::new(Shared {
             timers: Timers::from_saved(&saved.timers),
+            time_alarms: TimeAlarms::from_saved(&saved.time_alarms),
             settings,
             ..Default::default()
         }));
@@ -69,13 +85,18 @@ impl App {
         let _ = follow_system_theme(ctx).recv_timeout(THEME_WAIT);
         Self {
             shared,
+            adding: Adding::Timer,
             new_name: String::new(),
             hours: 0,
             minutes: 5,
             seconds: 0,
+            alarm_hour: 7,
+            alarm_minute: 0,
+            use_24_hours: saved.use_24_hours,
             stopwatch: Stopwatch::default(),
             theme: saved.theme,
             was_focused: true,
+            ringing: 0,
             saved,
             last_save: Duration::ZERO,
             storage_error,
@@ -93,14 +114,16 @@ impl App {
             });
             ui.horizontal(|ui| {
                 ui.label("Alarm sounds for");
-                ui.add(
+                let endless = shared.settings.until_stopped;
+                ui.add_enabled(
+                    !endless,
                     DragValue::new(&mut shared.settings.seconds)
                         .range(1..=MAX_ALARM_SECONDS)
                         .speed(0.5)
                         .suffix(" sec"),
                 )
                 .on_hover_text("Click to type, or drag left and right");
-                ui.weak("unless you stop it");
+                ui.checkbox(&mut shared.settings.until_stopped, "Until I stop it");
             });
             ui.horizontal(|ui| {
                 ui.label("Theme");
@@ -115,6 +138,7 @@ impl App {
                     }
                 }
             });
+            ui.checkbox(&mut self.use_24_hours, "24-hour clock");
         });
     }
 
@@ -153,6 +177,8 @@ impl App {
             theme: self.theme,
             alarm: shared.settings,
             timers: shared.timers.to_saved(),
+            time_alarms: shared.time_alarms.to_saved(),
+            use_24_hours: self.use_24_hours,
         };
         if current == self.saved {
             return;
@@ -168,35 +194,58 @@ impl App {
     }
 
     fn add_form(&mut self, ui: &mut Ui, shared: &mut Shared) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.adding, Adding::Timer, "New timer");
+            ui.selectable_value(&mut self.adding, Adding::Alarm, "New alarm");
+        });
+        let hint = match self.adding {
+            Adding::Timer => "Timer name",
+            Adding::Alarm => "Alarm name",
+        };
         let name = ui.add(
             TextEdit::singleline(&mut self.new_name)
-                .hint_text("Timer name")
+                .hint_text(hint)
                 .margin(Margin::symmetric(8, 6))
                 .desired_width(f32::INFINITY),
         );
         let enter = name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        ui.horizontal(|ui| {
-            // Large numbers are allowed, so 90 minutes can be typed as it is.
-            for (value, unit) in [
-                (&mut self.hours, " h"),
-                (&mut self.minutes, " min"),
-                (&mut self.seconds, " sec"),
-            ] {
-                ui.add(DragValue::new(value).range(0..=999).speed(0.1).suffix(unit))
-                    .on_hover_text("Click to type, or drag left and right");
-            }
-            let length = Duration::from_secs(self.hours * 3600 + self.minutes * 60 + self.seconds);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let add = ui
-                    .add_enabled(!length.is_zero(), Button::new("Add timer"))
-                    .on_disabled_hover_text("Set a time first");
-                if (add.clicked() || enter) && !length.is_zero() {
-                    shared.timers.add(&self.new_name, length);
-                    self.new_name.clear();
-                    name.request_focus();
+        let mut added = false;
+        ui.horizontal(|ui| match self.adding {
+            Adding::Timer => {
+                // Large numbers are allowed, so 90 minutes can be typed as it is.
+                for (value, unit) in [
+                    (&mut self.hours, " h"),
+                    (&mut self.minutes, " min"),
+                    (&mut self.seconds, " sec"),
+                ] {
+                    ui.add(DragValue::new(value).range(0..=999).speed(0.1).suffix(unit))
+                        .on_hover_text("Click to type, or drag left and right");
                 }
-            });
+                let length =
+                    Duration::from_secs(self.hours * 3600 + self.minutes * 60 + self.seconds);
+                if add_button(ui, "Add timer", !length.is_zero(), enter) {
+                    shared.timers.add(&self.new_name, length);
+                    added = true;
+                }
+            }
+            Adding::Alarm => {
+                time_picker(
+                    ui,
+                    &mut self.alarm_hour,
+                    &mut self.alarm_minute,
+                    self.use_24_hours,
+                );
+                if add_button(ui, "Add alarm", true, enter) {
+                    let (hour, minute) = (self.alarm_hour, self.alarm_minute);
+                    shared.time_alarms.add(&self.new_name, hour, minute, false);
+                    added = true;
+                }
+            }
         });
+        if added {
+            self.new_name.clear();
+            name.request_focus();
+        }
     }
 }
 
@@ -240,6 +289,9 @@ impl eframe::App for App {
         let shared = self.shared.clone();
         let mut shared = shared.lock().unwrap();
         let now = clock::now();
+        let unix_now = clock::unix_now();
+        let unix_seconds = unix_now.as_secs() as i64;
+        let local_time = clock::local_time(unix_seconds);
 
         // The system theme may have been changed while another window was in use.
         let focused = ui.input(|i| i.focused);
@@ -249,6 +301,7 @@ impl eframe::App for App {
         self.was_focused = focused;
 
         CentralPanel::default().show(ui, |ui| {
+            clock_face(ui, local_time, self.use_24_hours);
             self.add_form(ui, &mut shared);
             self.settings(ui, &mut shared, now);
             self.stopwatch(ui, now);
@@ -263,26 +316,55 @@ impl eframe::App for App {
             }
             ui.separator();
 
-            if shared.timers.list.is_empty() {
+            if shared.timers.list.is_empty() && shared.time_alarms.list.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
-                    ui.weak("No timers yet. Name one, set its time and add it.");
+                    ui.weak("No timers or alarms yet. Name one, set its time and add it.");
                 });
             }
-            let mut removed = None;
+            let timers_ringing = shared.timers.list.iter().filter(|t| t.is_ringing(now));
+            let alarms_ringing = shared.time_alarms.list.iter().filter(|a| a.is_ringing(now));
+            let ringing = timers_ringing.count() + alarms_ringing.count();
+            // Bring the Stop alarm button into view when something starts to ring.
+            let scroll_to_ringing = ringing > self.ringing;
+            self.ringing = ringing;
+
+            let mut removed_timer = None;
+            let mut removed_alarm = None;
             ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
                 for timer in &mut shared.timers.list {
-                    ui.push_id(timer.id, |ui| {
+                    let card = ui.push_id(("timer", timer.id), |ui| {
                         if timer_card(ui, timer, now) {
-                            removed = Some(timer.id);
+                            removed_timer = Some(timer.id);
                         }
                     });
+                    if scroll_to_ringing && timer.is_ringing(now) {
+                        card.response.scroll_to_me(None);
+                    }
+                }
+                for alarm in &mut shared.time_alarms.list {
+                    let card = ui.push_id(("alarm", alarm.id), |ui| {
+                        if alarm_card(ui, alarm, now, unix_seconds, self.use_24_hours) {
+                            removed_alarm = Some(alarm.id);
+                        }
+                    });
+                    if scroll_to_ringing && alarm.is_ringing(now) {
+                        card.response.scroll_to_me(None);
+                    }
                 }
             });
-            if let Some(id) = removed {
+            if let Some(id) = removed_timer {
                 shared.timers.remove(id);
             }
+            if let Some(id) = removed_alarm {
+                shared.time_alarms.remove(id);
+            }
         });
+
+        // Redraw when the clock's second changes.
+        let into_second = Duration::from_nanos(unix_now.subsec_nanos().into());
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs(1) - into_second);
 
         // Saving at most once a second avoids a write for every key press.
         if now.saturating_sub(self.last_save) >= SAVE_EVERY {
@@ -325,18 +407,124 @@ fn follow_system_theme(ctx: &egui::Context) -> mpsc::Receiver<()> {
     receiver
 }
 
+/// Draws the form's button at the right. Returns whether to add, either because
+/// it was clicked or because Enter was pressed in the name box.
+fn add_button(ui: &mut Ui, text: &str, enabled: bool, enter: bool) -> bool {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let button = ui
+            .add_enabled(enabled, Button::new(text))
+            .on_disabled_hover_text("Set a time first");
+        button.clicked() || (enter && enabled)
+    })
+    .inner
+}
+
+fn clock_face(ui: &mut Ui, time: LocalTime, use_24_hours: bool) {
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let text = clock::format_clock(time, use_24_hours);
+        ui.label(RichText::new(text).size(46.0).strong());
+        ui.weak(clock::format_date(time));
+    });
+    ui.add_space(4.0);
+}
+
+/// Lets the user pick a time of day.
+fn time_picker(ui: &mut Ui, hour: &mut u8, minute: &mut u8, use_24_hours: bool) {
+    let hint = "Click to type, or drag left and right";
+    if use_24_hours {
+        ui.add(DragValue::new(hour).range(0..=23).speed(0.1))
+            .on_hover_text(hint);
+    } else {
+        let mut hour_shown = (*hour + 11) % 12 + 1;
+        let picked = ui
+            .add(DragValue::new(&mut hour_shown).range(1..=12).speed(0.1))
+            .on_hover_text(hint);
+        if picked.changed() {
+            *hour = *hour / 12 * 12 + hour_shown % 12;
+        }
+    }
+    ui.label(":");
+    ui.add(
+        DragValue::new(minute)
+            .range(0..=59)
+            .speed(0.2)
+            .custom_formatter(|minute, _| format!("{minute:02}")),
+    )
+    .on_hover_text(hint);
+    if !use_24_hours {
+        for (half, name) in [(0, "AM"), (1, "PM")] {
+            if ui.selectable_label(*hour / 12 == half, name).clicked() {
+                *hour = *hour % 12 + half * 12;
+            }
+        }
+    }
+}
+
+fn card_frame(ui: &Ui, ringing: bool) -> Frame {
+    let frame = Frame::group(ui.style());
+    if ringing {
+        // The thicker border takes one point from the margin, so nothing moves.
+        frame
+            .inner_margin(11)
+            .stroke(Stroke::new(2.0, ui.visuals().warn_fg_color))
+    } else {
+        frame.inner_margin(12)
+    }
+}
+
+/// Draws one set-time alarm. Returns whether it should be removed.
+fn alarm_card(
+    ui: &mut Ui,
+    alarm: &mut TimeAlarm,
+    now: Duration,
+    unix_now: i64,
+    use_24_hours: bool,
+) -> bool {
+    let ringing = alarm.is_ringing(now);
+    let mut delete = false;
+    card_frame(ui, ringing).show(ui, |ui| {
+        ui.add(
+            TextEdit::singleline(&mut alarm.name)
+                .hint_text("Alarm name")
+                .frame(Frame::NONE)
+                .desired_width(f32::INFINITY),
+        )
+        .on_hover_text("Click to rename");
+        ui.horizontal(|ui| {
+            let time = clock::format_time_of_day(alarm.hour, alarm.minute, use_24_hours);
+            ui.label(RichText::new(time).size(38.0).strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ringing {
+                    ui.colored_label(ui.visuals().warn_fg_color, "Time's up");
+                } else if alarm.on {
+                    ui.weak(format_wait(alarm.next_time(unix_now) - unix_now));
+                } else {
+                    ui.weak("Off");
+                }
+            });
+        });
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut alarm.on, "On");
+            ui.checkbox(&mut alarm.daily, "Every day");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                delete = ui.button("Delete").clicked();
+                // On this side nothing moves under the mouse when it goes away,
+                // so a double-click cannot switch the alarm off by accident.
+                if ringing && ui.button("Stop alarm").clicked() {
+                    alarm.stop();
+                }
+            });
+        });
+    });
+    delete
+}
+
 /// Draws one timer. Returns whether it should be removed.
 fn timer_card(ui: &mut Ui, timer: &mut Timer, now: Duration) -> bool {
     let ringing = timer.is_ringing(now);
-    let mut frame = Frame::group(ui.style()).inner_margin(12);
-    if ringing {
-        // The thicker border takes one point from the margin, so nothing moves.
-        frame = frame
-            .inner_margin(11)
-            .stroke(Stroke::new(2.0, ui.visuals().warn_fg_color));
-    }
     let mut delete = false;
-    frame.show(ui, |ui| {
+    card_frame(ui, ringing).show(ui, |ui| {
         ui.add(
             TextEdit::singleline(&mut timer.name)
                 .hint_text("Timer name")
