@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use eframe::egui;
+use eframe::egui::{self, ViewportCommand, ViewportId};
 use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
@@ -44,7 +44,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
         loop {
             let now = clock::now();
             let unix_now = clock::unix_now().as_secs() as i64;
-            let (changed, ringing, volume) = {
+            let (went_off, ringing, volume) = {
                 let mut shared = shared.lock().unwrap();
                 let length = shared.settings.length();
                 let finished = shared.timers.finish_due(now, length);
@@ -72,12 +72,21 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
             if let Some(Some(alarm)) = &alarm {
                 alarm.player.set_volume(volume);
             }
-            if changed {
-                ctx.request_repaint();
+            if went_off {
+                bring_to_front(&ctx);
             }
             thread::sleep(CHECK_EVERY);
         }
     });
+}
+
+/// Raises the window above the others and gives it the keyboard, even if it was
+/// minimized.
+fn bring_to_front(ctx: &egui::Context) {
+    for command in [ViewportCommand::Minimized(false), ViewportCommand::Focus] {
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
+    }
+    ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// Turns a volume of 0 to 100 into a gain. Squaring it makes the steps sound
