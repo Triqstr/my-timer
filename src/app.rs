@@ -5,7 +5,7 @@ use std::time::Duration;
 use eframe::egui::{
     self, Align, Button, CentralPanel, CollapsingHeader, Color32, DragValue, Frame, Layout, Margin,
     ProgressBar, RichText, ScrollArea, Slider, Stroke, TextEdit, Theme, ThemePreference, Ui,
-    Visuals,
+    ViewportCommand, Visuals, WindowLevel,
 };
 
 use crate::alarm::{self, Shared};
@@ -21,6 +21,8 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 const MAX_ALARM_SECONDS: u64 = 3600;
 /// How long opening the window may wait to learn the system theme.
 const THEME_WAIT: Duration = Duration::from_millis(300);
+/// How often to take the focus back while something rings.
+const REFOCUS_EVERY: Duration = Duration::from_millis(250);
 const TEST_LENGTH: Duration = Duration::from_secs(2);
 
 /// What the form at the top adds.
@@ -46,6 +48,8 @@ pub struct App {
     was_focused: bool,
     /// How many timers and alarms were ringing when last drawn.
     ringing: usize,
+    /// Whether the window is being held above all others.
+    held_in_front: bool,
     /// What the file on disk holds.
     saved: Saved,
     last_save: Duration,
@@ -97,6 +101,7 @@ impl App {
             theme: saved.theme,
             was_focused: true,
             ringing: 0,
+            held_in_front: false,
             saved,
             last_save: Duration::ZERO,
             storage_error,
@@ -285,6 +290,28 @@ fn soft_light() -> Visuals {
 }
 
 impl eframe::App for App {
+    /// Holds the window in front, with the focus, for as long as something is
+    /// ringing. Unlike `ui`, this also runs while the window is minimized.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let ringing = self.shared.lock().unwrap().any_ringing(clock::now());
+        if ringing != self.held_in_front {
+            self.held_in_front = ringing;
+            let level = if ringing {
+                WindowLevel::AlwaysOnTop
+            } else {
+                WindowLevel::Normal
+            };
+            ctx.send_viewport_cmd(ViewportCommand::WindowLevel(level));
+        }
+        if ringing {
+            if ctx.input(|i| i.viewport().focused) != Some(true) {
+                ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(ViewportCommand::Focus);
+            }
+            ctx.request_repaint_after(REFOCUS_EVERY);
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let shared = self.shared.clone();
         let mut shared = shared.lock().unwrap();

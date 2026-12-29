@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
-use eframe::egui::{self, ViewportCommand, ViewportId};
+use eframe::egui;
 use rodio::buffer::SamplesBuffer;
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player, Source};
 
@@ -26,6 +26,12 @@ pub struct Shared {
     pub test_until: Duration,
     /// Why the last alarm could not be heard, if it could not.
     pub sound_error: Option<String>,
+}
+
+impl Shared {
+    pub fn any_ringing(&self, now: Duration) -> bool {
+        self.timers.any_ringing(now) || self.time_alarms.any_ringing(now)
+    }
 }
 
 /// A sounding alarm. Dropping it stops the sound.
@@ -51,9 +57,7 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
                 let started = shared.time_alarms.ring_due(unix_now, now, length);
                 (
                     finished || started,
-                    shared.timers.any_ringing(now)
-                        || shared.time_alarms.any_ringing(now)
-                        || now < shared.test_until,
+                    shared.any_ringing(now) || now < shared.test_until,
                     loudness(shared.settings.volume),
                 )
             };
@@ -73,20 +77,12 @@ pub fn spawn(shared: Arc<Mutex<Shared>>, ctx: egui::Context) {
                 alarm.player.set_volume(volume);
             }
             if went_off {
-                bring_to_front(&ctx);
+                // The window comes to the front the next time it is updated.
+                ctx.request_repaint();
             }
             thread::sleep(CHECK_EVERY);
         }
     });
-}
-
-/// Raises the window above the others and gives it the keyboard, even if it was
-/// minimized.
-fn bring_to_front(ctx: &egui::Context) {
-    for command in [ViewportCommand::Minimized(false), ViewportCommand::Focus] {
-        ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
-    }
-    ctx.request_repaint_of(ViewportId::ROOT);
 }
 
 /// Turns a volume of 0 to 100 into a gain. Squaring it makes the steps sound
