@@ -4,7 +4,7 @@ version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Clock, alarms and several named timers in one window"
-repository = "https://github.com/Triqstr/my-timer"
+repository = "https://github.com/Triqstr/wards-timer"
 license = "MIT"
 publish = false
 
