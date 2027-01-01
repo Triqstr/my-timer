@@ -58,7 +58,7 @@ pub struct App {
 
 impl App {
     pub fn new(ctx: &egui::Context) -> Self {
-        let (saved, storage_error) = match store::path().map(|path| store::load(&path)) {
+        let (saved, storage_error) = match store::path().map(|path| store::load_or_old(&path)) {
             Some(Ok(saved)) => (saved, None),
             Some(Err(error)) => (Saved::default(), Some(error)),
             None => (Saved::default(), None),

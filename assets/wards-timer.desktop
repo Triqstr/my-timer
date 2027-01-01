@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=My Timer
+Name=Ward's Timer
 Comment=Clock, alarms and several named timers in one window
-Exec=my-timer
-Icon=my-timer
+Exec=wards-timer
+Icon=wards-timer
 Terminal=false
 Categories=Utility;Clock;
 Keywords=timer;countdown;alarm;clock;stopwatch;
-StartupWMClass=my-timer
+StartupWMClass=wards-timer

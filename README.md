@@ -1,4 +1,4 @@
-# My Timer
+# Ward's Timer
 
 A small Linux desktop app that runs several named countdown timers in one window
 and sounds an alarm when one finishes. It also has
@@ -32,8 +32,12 @@ The package appears in `target/debian`.
 
 ## Your saved timers
 
-Timers, alarms and settings are saved in `~/.local/share/my-timer/timers.json`.
+Timers, alarms and settings are saved in `~/.local/share/wards-timer/timers.json`.
 Delete that file while the app is closed to start fresh.
+
+This app used to be called My Timer. If the file above does not exist yet, timers
+saved under the old name, in `~/.local/share/my-timer/timers.json`, are loaded
+instead. The old file is left where it is.
 
 ## Where things are
 
@@ -50,4 +54,4 @@ Delete that file while the app is closed to start fresh.
 
 ## License
 
-My Timer is released under the [MIT License](LICENSE).
+Ward's Timer is released under the [MIT License](LICENSE).

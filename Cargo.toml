@@ -1,6 +1,6 @@
 [package]
-name = "my-timer"
-version = "0.5.0"
+name = "wards-timer"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Clock, alarms and several named timers in one window"
@@ -21,7 +21,7 @@ strip = true
 
 # Read by `cargo deb`, which builds the installable package.
 [package.metadata.deb]
-name = "my-timer"
+name = "wards-timer"
 maintainer = "Triqstr <37508302+Triqstr@users.noreply.github.com>"
 copyright = "2026, Ward's Computing"
 license-file = ["LICENSE", "0"]
@@ -36,10 +36,13 @@ depends = """\
 $auto, libegl1, libgl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, \
 libxkbcommon0, libxkbcommon-x11-0, libxrender1"""
 recommends = "libwayland-client0, libwayland-egl1"
+# This app used to be called my-timer. Installing it takes the old one's place.
+conflicts = "my-timer"
+replaces = "my-timer"
 assets = [
-    ["target/release/my-timer", "usr/bin/", "755"],
-    ["assets/my-timer.desktop", "usr/share/applications/", "644"],
-    ["assets/my-timer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-    ["assets/my-timer.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
-    ["README.md", "usr/share/doc/my-timer/", "644"],
+    ["target/release/wards-timer", "usr/bin/", "755"],
+    ["assets/wards-timer.desktop", "usr/share/applications/", "644"],
+    ["assets/wards-timer.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["assets/wards-timer.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["README.md", "usr/share/doc/wards-timer/", "644"],
 ]

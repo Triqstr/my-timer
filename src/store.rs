@@ -70,13 +70,27 @@ pub struct SavedAlarm {
     pub on: bool,
 }
 
-/// Usually `~/.local/share/my-timer/timers.json`.
+/// Usually `~/.local/share/wards-timer/timers.json`.
 pub fn path() -> Option<PathBuf> {
     let data = match env::var_os("XDG_DATA_HOME").map(PathBuf::from) {
         Some(dir) if dir.is_absolute() => dir,
         _ => PathBuf::from(env::var_os("HOME")?).join(".local/share"),
     };
+    Some(data.join("wards-timer/timers.json"))
+}
+
+/// Where the app kept its file when it was called My Timer.
+fn old_path(path: &Path) -> Option<PathBuf> {
+    let data = path.parent()?.parent()?;
     Some(data.join("my-timer/timers.json"))
+}
+
+/// Like `load`, but uses the file from the app's old name until there is a new one.
+pub fn load_or_old(path: &Path) -> Result<Saved, String> {
+    match old_path(path) {
+        Some(old) if !path.exists() && old.exists() => load(&old),
+        _ => load(path),
+    }
 }
 
 /// Returns what was saved, or the defaults if nothing has been saved yet.
@@ -122,7 +136,7 @@ mod tests {
 
     impl TestFolder {
         fn new(name: &str) -> Self {
-            let folder = env::temp_dir().join(format!("my-timer-{}-{name}", std::process::id()));
+            let folder = env::temp_dir().join(format!("wards-timer-{}-{name}", std::process::id()));
             fs::create_dir_all(&folder).unwrap();
             Self(folder)
         }
@@ -183,6 +197,24 @@ mod tests {
         assert_eq!(loaded.alarm.volume, 20);
         assert_eq!(loaded.alarm.length(), Duration::from_secs(3));
         assert_eq!(loaded.timers.len(), 1);
+    }
+
+    #[test]
+    fn timers_from_the_old_name_are_used_until_there_is_a_new_file() {
+        let folder = TestFolder::new("old-name");
+        let new = folder.0.join("wards-timer/timers.json");
+        let old = folder.0.join("my-timer/timers.json");
+        let with_volume = |volume| {
+            let mut saved = Saved::default();
+            saved.alarm.volume = volume;
+            saved
+        };
+        assert_eq!(load_or_old(&new), Ok(Saved::default()));
+        save(&old, &with_volume(11)).unwrap();
+        assert_eq!(load_or_old(&new), Ok(with_volume(11)));
+        save(&new, &with_volume(22)).unwrap();
+        assert_eq!(load_or_old(&new), Ok(with_volume(22)));
+        assert_eq!(load(&old), Ok(with_volume(11)));
     }
 
     #[test]
